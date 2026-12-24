@@ -1,3 +1,5 @@
+import { createBiController } from './ai-calls-bi';
+
 export function mountAmdariCrm(boot, hooks) {
 const ac = new AbortController();
 const sig = ac.signal;
@@ -17,7 +19,7 @@ const dd = (a, b) => Math.floor((+a - +b) / DAY);
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MO = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fd = d => d ? WD[d.getDay()] + ' ' + d.getDate() + ' ' + MO[d.getMonth()] : '';
 const ft = d => d ? String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') : '';
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const hash = s => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
 const $ = id => document.getElementById(id);
 
@@ -362,8 +364,8 @@ document.addEventListener('scroll',e=>{if(DD&&!DD.m.contains(e.target)&&Math.abs
 // ---------- the separate call system dashboard. Only the BI and AI team can open it
 let BI=false,BT='ov',BF='';
 const canBI=()=>!!ME.bi;
-function openBI(){if(!canBI())return;closeD();BI=true;$('app').hidden=true;$('bi').hidden=false;renderBI();scrollTo(0,0)}
-function closeBI(){BI=false;$('app').hidden=false;$('bi').hidden=true;$('bi').innerHTML='';render()}
+function openBI(){if(!canBI())return;closeD();BI=true;$('app').hidden=true;$('bi').hidden=false;biCtrl.start();scrollTo(0,0)}
+function closeBI(){biCtrl.stop();BI=false;$('app').hidden=false;$('bi').hidden=true;$('bi').innerHTML='';render()}
 const allCalls=()=>L.flatMap(l=>[l.ai,l.onb].filter(a=>a&&a.st==='Done').map(a=>({l,a}))).sort((x,y)=>y.a.t-x.a.t);
 const RATE=.15;
 function renderBI(){const c=allCalls(),fc=c.filter(x=>x.a.type==='First call'),on=c.filter(x=>x.a.type!=='First call'),ans=c.filter(x=>x.a.dur&&x.a.out!=='Wrong number'),min=c.reduce((s,x)=>s+x.a.dur,0);
@@ -834,12 +836,10 @@ function enhance(d,l){const o=owner(l),st=stage(l),s=score(l),b=band(s);
  // AI recording and transcript
  const aic=d.querySelector('#aic');if(aic&&l.ai&&l.ai.st==='Done'&&['No answer','Wrong number'].includes(l.ai.out)){aic.insertAdjacentHTML('beforeend',`<p class="muted small" style="margin:12px 0 0">${l.ai.out==='No answer'?'They did not pick up, so there is no conversation to play. The booking advisor calls next.':'Someone else answered. No conversation recorded.'}</p>`)}
  else if(aic&&l.ai&&l.ai.st==='Done'&&l.ai.demo)aic.insertAdjacentHTML('beforeend','<p class="muted small" style="margin:12px 0 0">The recording and transcript show here once the call system is connected.</p>');
-  else if(aic&&l.ai&&l.ai.st==='Done'&&(RULES.rec==='all'||ME.bi||['admin','cx'].includes(ME.role))){const lines=talk(l,l.ai.out,l.ai.worry)||[];aic.insertAdjacentHTML('beforeend',`<div class="recd"><div class="recp"><button class="btn sm" id="playb" onclick="playCall('${l.id}')">${ic('play','sm')}Play recording</button><div class="wave">${[...Array(48)].map((_,i)=>`<i style="height:${Math.round(18+Math.abs(Math.sin(i*.55+l.h%17))*62+(i%3)*6)}%"></i>`).join('')}</div><span class="muted small">${l.ai.dur||1} min · recorded</span></div><details ${lines.length<=2?'open':''}><summary>Read the transcript</summary><div class="trans">${lines.map(x=>x[0]?`<p class="${x[0]==='Amdari'?'ai':'me'}"><b>${esc(x[0]==='Amdari'?'Amdari AI':x[0])}</b>${esc(x[1])}</p>`:`<p class="sys">${esc(x[1])}</p>`).join('')}</div></details><p class="muted small" style="margin:8px 0 0">The AI introduces itself, says the call is recorded and speaks in a warm, natural voice. The recording and transcript come from the call system once it is connected. This one is simulated.</p></div>`)}
+  else if(aic&&l.ai&&l.ai.st==='Done'&&(RULES.rec==='all'||ME.bi||['admin','cx'].includes(ME.role))){const lines=Array.isArray(l.ai.lines)?l.ai.lines:[];const hasRec=Boolean(l.ai.hasRecording&&l.ai.callId);aic.insertAdjacentHTML('beforeend',`<div class="recd"><div class="recp">${hasRec?`<button class="btn sm" id="playb" onclick="playCall('${esc(l.id)}')">${ic('play','sm')}Play recording</button>`:'<span class="muted small">No recording</span>'}<span class="muted small">${esc(l.ai.dur||0)} min</span></div>${lines.length?`<details ${lines.length<=2?'open':''}><summary>Read the transcript</summary><div class="trans">${lines.map(x=>x[0]?`<p class="${x[0]==='Amdari'?'ai':'me'}"><b>${esc(x[0]==='Amdari'?'Amdari AI':x[0])}</b>${esc(x[1])}</p>`:`<p class="sys">${esc(x[1])}</p>`).join('')}</div></details>`:'<p class="muted small">No transcript available.</p>'}</div>`)}
  // email tracking
  const dl=[...d.querySelectorAll('.db .card .dl')].find(x=>/Visa and timeline/.test(x.textContent));if(dl){const sent=new Date(+l.createdD+l.emailMin*6e4);dl.insertAdjacentHTML('beforeend',`<dt>Email tracking</dt><dd>${sent<=now()?'Sent '+fd(sent)+' '+ft(sent)+(l.opened&&l.openedAt<=now()?' · <b style="color:var(--ok-fg)">opened '+fd(l.openedAt)+' '+ft(l.openedAt)+'</b>':'')+'<br><small class="muted">Opens show once email tracking connects</small>':'Queued'}</dd>${l.baWas?`<dt>Earlier booking advisor</dt><dd>${esc(l.baWas)}${leftTag(l.baWas)}. Reassigned to ${esc(l.ba)}</dd>`:''}${l.ccComment?`<dt>Consultant's note</dt><dd>${esc(l.ccComment)}</dd>`:''}${l.eaComment?`<dt>Enrollment advisor's note</dt><dd>${esc(l.eaComment)}</dd>`:''}`)}}
-function playCall(id){const l=lead(id),lines=(talk(l,l.ai.out,l.ai.worry)||[]).filter(x=>x[0]);if(!('speechSynthesis' in window)){toast('Audio is not available in this browser');return}
- const sy=window.speechSynthesis;if(sy.speaking){sy.cancel();$('playb').innerHTML=ic('play','sm')+'Play recording';return}const vs=sy.getVoices(),en=vs.filter(v=>/^en/i.test(v.lang)),va=en.find(v=>/GB|UK/i.test(v.lang))||en[0],vb=en.find(v=>v!==va&&/US|NG|ZA/i.test(v.lang))||en[1]||va;
- lines.forEach(x=>{const u=new SpeechSynthesisUtterance(x[1]);u.voice=x[0]==='Amdari'?va:vb;u.rate=x[0]==='Amdari'?1:1.05;u.pitch=x[0]==='Amdari'?1.05:.95;sy.speak(u)});$('playb').innerHTML=ic('x','sm')+'Stop';toast('Playing the call')}
+function playCall(id){const l=lead(id);const a=l&&l.ai;if(!a||!a.hasRecording||!a.callId){toast('No recording');return}const holder=$('playb');if(!holder)return;const existing=holder.parentNode.querySelector('audio');if(existing){existing.remove();holder.innerHTML=ic('play','sm')+'Play recording';return}const au=document.createElement('audio');au.controls=true;au.preload='none';au.src='/api/ai-calls/calls/'+encodeURIComponent(a.callId)+'/recording';au.style.maxWidth='100%';au.onerror=()=>{toast('No recording')};holder.parentNode.appendChild(au);holder.innerHTML=ic('x','sm')+'Hide player';au.play().catch(()=>{})}
 function reschM(id){const l=lead(id);const d=addD(l.clarityD&&l.clarityD>now()?l.clarityD:TODAY,2);modal(`<h3>Rescheduled: ${esc(l.first)}</h3><p class="muted" style="margin-top:-4px">They booked another time. Enter the new Clarity date and time. The attendance advisor confirms them before it.</p><div class="toolbar" style="box-shadow:none"><input class="field" type="date" id="rsd" aria-label="New date" value="${iso(d)}"><select class="field" id="rst" aria-label="New time">${(l.region==='NA'?['18:00','23:00','01:00']:['13:00','14:00','18:00','20:00']).map(t=>`<option>${t}</option>`).join('')}<option value="x">Other time</option></select><input class="field" type="time" id="rso" aria-label="Other time" value="19:00"></div><textarea class="field" id="rsn" aria-label="Note" style="min-height:70px" placeholder="Why they moved (optional)"></textarea><div style="display:flex;gap:8px;margin-top:14px"><button class="btn" onclick="reschSave('${id}')">Save new time</button><button class="btn line" onclick="mclose()">Cancel</button></div>`)}
 function reschSave(id){const l=lead(id),dv=$('rsd').value,tv=$('rst').value==='x'?$('rso').value:$('rst').value;if(!dv){toast('Pick the new date');return}const nd=new Date(dv+'T'+tv);if(nd<now()){toast('Pick a time in the future');return}
  const old=l.clarityD;l.clarityD=nd;l.attendance='';l.resch=(l.resch||0)+1;l.rebooked=null;l.conf='';ev(l,ME.name,'Rescheduled'+(old?' from '+fd(old)+' '+ft(old):'')+' to '+fd(nd)+' '+ft(nd)+($('rsn').value?'. '+$('rsn').value:''),'');mclose();reopen(id);toast('Rescheduled to '+fd(nd)+' '+ft(nd))}
@@ -1190,15 +1190,18 @@ PAGES.over = function() {
   }
   return h;
 };
-const _renderBI0 = renderBI;
+const biCtrl = createBiController({
+  getBoot: () => boot,
+  getLeads: () => L,
+  getRole: () => ME.role,
+  getCanClose: () => { whoBtn('who2'); ddAll(); },
+  closeBI,
+  toast,
+  modal,
+  mclose,
+});
 renderBI = function() {
-  _renderBI0();
-  if (BT === 'wh' && boot.zapier) {
-    const bim = document.querySelector('#bi .bim');
-    if (bim && !bim.querySelector('.zap-card')) {
-      bim.insertAdjacentHTML('afterbegin', '<div class="zap-card"><h3>Live Zapier Ingestion Endpoint</h3><p class="sub" style="margin:4px 0 6px">Events supported: <code>form.submitted</code>, <code>booking.created</code>, <code>payment.confirmed</code>, <code>checkout.abandoned</code>, <code>call.completed</code>. Deduplicates automatically by email or phone.</p><div class="zap-url"><b>POST</b> ' + esc(boot.zapier.endpoint) + ' &nbsp;&middot;&nbsp; Header: <code>x-zapier-secret</code></div></div>');
-    }
-  }
+  biCtrl.render();
 };
 const _kpi0 = PAGES.kpi;
 PAGES.kpi = function() {
@@ -1221,7 +1224,7 @@ Object.assign(window, {
   setWinCycle, winRange, cycleOf, calList, campM, campSave, evForm, numM,
   numSave, merge6, lead, inv6, crmSignOut, persistSettings, rec6, SEQ, now, fd,
   ft, addD, getDT, $, esc,
-  setBT: v => { BT = v; }, setBF: v => { BF = v; }
+  setBT: v => { BT = v; biCtrl.setTab(v); }, setBF: v => { BF = v; }
 });
 
 Object.defineProperties(window, {
@@ -1258,8 +1261,8 @@ GEN++;
 render();
 
 return function unmount() {
+  biCtrl.stop();
   ac.abort();
   _timers.forEach(clearInterval);
-  if (window.speechSynthesis && window.speechSynthesis.speaking) window.speechSynthesis.cancel();
 };
 }
