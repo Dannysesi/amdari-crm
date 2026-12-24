@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { sanitizeLeadForUser } from '@/lib/ai-calls/client';
 import { getSignedInCrmSession } from '@/lib/auth/session';
 import { loadCrmSnapshot } from '@/lib/db/crm-store';
 
@@ -25,7 +26,7 @@ export async function GET(req: NextRequest) {
     backend: snap.backend,
     me,
     users: snap.users.filter((u) => u.active),
-    leads: snap.leads,
+    leads: snap.leads.map((l) => sanitizeLeadForUser(l, me, snap.settings)),
     webhooks: isSuper || me.bi ? snap.webhooks : [],
     campaigns: snap.campaigns,
     settings: snap.settings,

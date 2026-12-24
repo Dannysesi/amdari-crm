@@ -48,6 +48,10 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true, processed: results.length, results });
   } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Invalid webhook payload or internal error.';
+    if (msg.includes('call.completed')) {
+      return NextResponse.json({ ok: false, error: msg }, { status: 400 });
+    }
     console.error('Zapier webhook processing error:', err);
     return NextResponse.json(
       { ok: false, error: 'Invalid webhook payload or internal error.' },

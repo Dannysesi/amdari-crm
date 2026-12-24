@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 import {
+  buildLeadPayload,
+  dispatchLeadEvent,
+  isDispatchEnabled,
+} from '@/lib/ai-calls/client';
+import {
   appendWebhookLog,
   loadCrmSnapshot,
   saveLead,
@@ -181,52 +186,7 @@ export async function processZapierWebhook(
   const hookId = 'WH-' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 
   if (event === 'call.completed') {
-    if (!lead) {
-      // Create minimal lead if call arrives before form hook
-      const createdRes = await processZapierWebhook({ ...rawPayload, event: 'form.submitted' }, state);
-      lead = createdRes.lead;
-    }
-    const out = pickStr(rawPayload, ['outcome', 'callOutcome', 'aiOutcome'], 'Interested');
-    const sum = pickStr(rawPayload, ['summary', 'sum'], out);
-    const dur = Number(rawPayload.duration || rawPayload.dur || 2) || 0;
-    const worry = pickStr(rawPayload, ['worry', 'concern']);
-    const lines = Array.isArray(rawPayload.transcript)
-      ? (rawPayload.transcript as Array<[string, string]>)
-      : undefined;
-
-    lead.ai = {
-      type: pickStr(rawPayload, ['callType', 'call_type']) === 'Onboarding call' ? 'Onboarding call' : 'First call',
-      st: 'Done',
-      out,
-      sum,
-      worry,
-      dur,
-      t: pickStr(rawPayload, ['calledAt', 't'], nowIso),
-      lines,
-    };
-    if (/Not interested/i.test(out)) lead.callStatus = 'Do Not Contact';
-    if (/Wrong number/i.test(out)) lead.badNo = true;
-    if (/Highly|person/i.test(out) && !lead.hotAt) lead.hotAt = nowIso;
-    lead.lastD = nowIso;
-    lead.events.push({
-      d: nowIso,
-      who: lead.ai.type === 'Onboarding call' ? 'Onboarding call (AI)' : 'AI call',
-      txt: `${out}${dur ? `, ${dur} min` : ''}. ${sum}`,
-      cls: /No answer|Wrong|Needs help/i.test(out) ? 'x' : '',
-    });
-
-    await saveLead(lead);
-    await appendWebhookLog({
-      id: hookId,
-      d: nowIso,
-      way: 'Calls → CRM',
-      name: 'call.completed',
-      leadId: lead.id,
-      leadName: `${lead.first} ${lead.last}`.trim(),
-      source: src,
-      res: out,
-    });
-    return { ok: true, event, action: 'call_updated', lead };
+    throw new Error('call.completed is no longer accepted on /api/webhooks/zapier. Use /api/webhooks/ai-calls.');
   }
 
   if (event === 'booking.created' || event === 'calendly.booked' || event === 'booking.rescheduled') {
@@ -366,7 +326,44 @@ export async function processZapierWebhook(
       cls: 'g',
     });
 
+    const payId = pickStr(rawPayload, ['paymentId', 'payment_id', 'stripePaymentId'], `pay-${lead.id}-${Date.now()}`);
+    const payEventId = `${payId}:payment`;
+    const payBody: Record<string, unknown> = {
+      event: 'payment.confirmed',
+      event_id: payEventId,
+      occurred_at: nowIso,
+      payment: {
+        payment_id: payId,
+        status: 'successful',
+        amount_minor: Math.round(amt * 100),
+        currency: cur === '$' ? 'USD' : 'GBP',
+        paid_at: lead.paidD,
+      },
+      lead: buildLeadPayload(lead, state.campaigns),
+    };
+    if (isDispatchEnabled()) {
+      lead.aiDispatch = {
+        status: 'pending',
+        eventId: payEventId,
+        event: 'payment.confirmed',
+        tries: 0,
+        updatedAt: nowIso,
+        payload: payBody,
+      };
+    } else {
+      lead.aiDispatch = {
+        status: 'skipped',
+        eventId: payEventId,
+        event: 'payment.confirmed',
+        tries: 0,
+        updatedAt: nowIso,
+      };
+    }
+
     await saveLead(lead);
+    if (isDispatchEnabled()) {
+      void dispatchLeadEvent(lead, payBody).catch(() => undefined);
+    }
     await appendWebhookLog({
       id: hookId,
       d: nowIso,
@@ -428,10 +425,14 @@ export async function processZapierWebhook(
   const assignedBa = baPool.length ? baPool[ptr % baPool.length].name : '';
   const isFreeWeek = src === '1 Week Free Internship';
   const isCalendly = src === 'Clarity Calendly';
-  const noConsent =
-    rawPayload.consent === false ||
-    String(rawPayload.consent || rawPayload.callConsent || '').toLowerCase() === 'false' ||
-    String(rawPayload.consent || '').toLowerCase() === 'no';
+  const rawConsent = rawPayload.consent ?? rawPayload.callConsent;
+  const hasExplicitConsent =
+    rawConsent === true ||
+    ['true', 'yes', '1'].includes(String(rawConsent ?? '').trim().toLowerCase());
+  const noConsent = !hasExplicitConsent;
+  const consentWording = pickStr(rawPayload, ['consentWording', 'consent_wording']);
+  const consentAt = pickStr(rawPayload, ['consentAt', 'consent_at']);
+  const consentSource = pickStr(rawPayload, ['consentSource', 'consent_source']);
 
   const id = 'L-' + crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
   const heldUntil = isFreeWeek ? freeWeekEnd(now).toISOString() : null;
@@ -520,6 +521,9 @@ export async function processZapierWebhook(
     lastD: nowIso,
     wa: {},
     noConsent,
+    consentWording: consentWording || undefined,
+    consentAt: consentAt || undefined,
+    consentSource: consentSource || undefined,
   };
 
   if (!isFreeWeek && baPool.length) {
@@ -532,7 +536,39 @@ export async function processZapierWebhook(
     .pop();
   if (matchedCamp) newLead.camp6 = matchedCamp.id;
 
+  const firstEventId = `${newLead.id}:first`;
+  let dispatchBody: Record<string, unknown> | null = null;
+  if (!isFreeWeek) {
+    if (isDispatchEnabled()) {
+      dispatchBody = {
+        event: 'lead.created',
+        event_id: firstEventId,
+        occurred_at: nowIso,
+        lead: buildLeadPayload(newLead, state.campaigns, nowIso),
+      };
+      newLead.aiDispatch = {
+        status: 'pending',
+        eventId: firstEventId,
+        event: 'lead.created',
+        tries: 0,
+        updatedAt: nowIso,
+        payload: dispatchBody,
+      };
+    } else {
+      newLead.aiDispatch = {
+        status: 'skipped',
+        eventId: firstEventId,
+        event: 'lead.created',
+        tries: 0,
+        updatedAt: nowIso,
+      };
+    }
+  }
+
   await saveLead(newLead);
+  if (dispatchBody) {
+    void dispatchLeadEvent(newLead, dispatchBody).catch(() => undefined);
+  }
   await appendWebhookLog({
     id: hookId,
     d: nowIso,

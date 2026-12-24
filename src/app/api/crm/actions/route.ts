@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  buildLeadPayload,
+  checkOriginAllowed,
+  dispatchLeadEvent,
+  isDispatchEnabled,
+} from '@/lib/ai-calls/client';
 import { getSignedInCrmSession } from '@/lib/auth/session';
 import {
   appendWebhookLog,
@@ -19,6 +25,9 @@ import {
 import { processZapierWebhook } from '@/lib/webhooks/zapier';
 
 export async function POST(req: NextRequest) {
+  if (!checkOriginAllowed(req)) {
+    return NextResponse.json({ ok: false, error: 'Cross-site request blocked.' }, { status: 403 });
+  }
   const session = await getSignedInCrmSession();
   if (!session) {
     return NextResponse.json({ ok: false, needsSignIn: true }, { status: 401 });
@@ -45,7 +54,61 @@ export async function POST(req: NextRequest) {
       if (!lead || !lead.id) {
         return NextResponse.json({ ok: false, error: 'Missing lead.' }, { status: 400 });
       }
+      const prev = snap.leads.find((x) => x.id === lead.id);
+      const nowIso = new Date().toISOString();
+      const eventsToDispatch: Array<Record<string, unknown>> = [];
+
+      if (prev && isDispatchEnabled()) {
+        // Held lead released: eligibleAt is release time so it is not blocked as "Old lead".
+        if (prev.held && !lead.held) {
+          const eligibleAt = lead.released || nowIso;
+          lead.released = eligibleAt;
+          const evId = `${lead.id}:released`;
+          const body = {
+            event: 'lead.created',
+            event_id: evId,
+            occurred_at: nowIso,
+            lead: buildLeadPayload(lead, snap.campaigns, eligibleAt),
+          };
+          lead.aiDispatch = {
+            status: 'pending',
+            eventId: evId,
+            event: 'lead.created',
+            tries: 0,
+            updatedAt: nowIso,
+            payload: body,
+          };
+          eventsToDispatch.push(body);
+        }
+
+        // Manual "Do Not Contact" set in CRM (never fired when set by AI call.completed).
+        if (prev.callStatus !== 'Do Not Contact' && lead.callStatus === 'Do Not Contact') {
+          const evId = `${lead.id}:dnc:${Date.now()}`;
+          eventsToDispatch.push({
+            event: 'lead.do_not_call',
+            event_id: evId,
+            occurred_at: nowIso,
+            leadId: lead.id,
+          });
+        }
+
+        // Advisor marked followed up in CRM.
+        if (!prev.callD && lead.callD) {
+          const evId = `${lead.id}:followup:${Date.now()}`;
+          eventsToDispatch.push({
+            event: 'followup.done',
+            event_id: evId,
+            occurred_at: nowIso,
+            leadId: lead.id,
+            advisor: me.email,
+          });
+        }
+      }
+
       await saveLead(lead);
+      for (const body of eventsToDispatch) {
+        void dispatchLeadEvent(lead, body).catch(() => undefined);
+      }
       return NextResponse.json({ ok: true, lead });
     }
 

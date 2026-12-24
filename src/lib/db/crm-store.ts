@@ -39,6 +39,8 @@ export interface CrmLeadEvent {
 
 export interface CrmAiCall {
   type: 'First call' | 'Onboarding call';
+  callId?: string;
+  eventId?: string;
   n?: number;
   st: 'Queued' | 'Calling' | 'Done' | 'Not called' | 'Offline';
   t: string;
@@ -47,8 +49,21 @@ export interface CrmAiCall {
   sum?: string;
   worry?: string;
   dur?: number;
+  hasRecording?: boolean;
+  doNotCall?: boolean;
+  callbackAt?: string | null;
   lines?: Array<[string, string]>;
   demo?: boolean;
+}
+
+export interface CrmAiDispatch {
+  status: 'pending' | 'sent' | 'failed' | 'skipped';
+  eventId: string;
+  event: 'lead.created' | 'payment.confirmed' | 'followup.done' | 'lead.do_not_call';
+  tries: number;
+  lastError?: string;
+  updatedAt: string;
+  payload?: Record<string, unknown>;
 }
 
 export interface CrmSale {
@@ -155,6 +170,11 @@ export interface CrmLead {
   ho?: Record<string, boolean>;
   want?: string;
   noConsent?: boolean;
+  consentWording?: string;
+  consentAt?: string;
+  consentSource?: string;
+  aiDispatch?: CrmAiDispatch;
+  aiEventIds?: string[];
   phoneOk?: boolean;
   badNo?: boolean;
   bounced?: boolean;
